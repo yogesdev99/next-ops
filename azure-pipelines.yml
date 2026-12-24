@@ -1,0 +1,73 @@
+trigger:
+  branches:
+    include:
+      - main
+
+variables:
+  nodeVersion: '20.x'
+  artifactName: 'nextops-dist'
+  sshServiceConnection: 'sc-nextops-vm-ssh'
+  webRoot: '/var/www/html'
+
+stages:
+  - stage: BUILD
+    displayName: 'BUILD'
+    jobs:
+      - job: BuildFrontend
+        displayName: 'Build React/Vite Frontend'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - task: NodeTool@0
+            displayName: 'Use Node.js $(nodeVersion)'
+            inputs:
+              versionSpec: '$(nodeVersion)'
+
+          - script: |
+              npm ci
+              npm run build
+            displayName: 'Install dependencies & build dist/'
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish dist artifact'
+            inputs:
+              PathtoPublish: 'dist'
+              ArtifactName: '$(artifactName)'
+              publishLocation: 'Container'
+
+  - stage: DEPLOYEMENT
+    displayName: 'DEPLOYEMENT'
+    dependsOn: BUILD
+    condition: succeeded()
+    jobs:
+      - deployment: DeployToAzureVM
+        displayName: 'Deploy to Azure Ubuntu VM (Nginx)'
+        environment: 'nextops-azure-vm'
+        pool:
+          vmImage: 'ubuntu-latest'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: current
+                  artifact: '$(artifactName)'
+
+                - task: CopyFilesOverSSH@0
+                  displayName: 'Copy build artifacts to VM'
+                  inputs:
+                    sshEndpoint: '$(sshServiceConnection)'
+                    sourceFolder: '$(Pipeline.Workspace)/$(artifactName)'
+                    contents: '**'
+                    targetFolder: '/tmp/nextops-dist'
+                    cleanTargetFolder: true
+
+                - task: SSH@0
+                  displayName: 'Publish to Nginx & reload'
+                  inputs:
+                    sshEndpoint: '$(sshServiceConnection)'
+                    runOptions: 'inline'
+                    inline: |
+                      sudo rm -rf $(webRoot)/*
+                      sudo cp -r /tmp/nextops-dist/* $(webRoot)/
+                      sudo nginx -t
+                      sudo systemctl reload nginx
